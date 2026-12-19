@@ -1,0 +1,5 @@
+# ASUS 4G-AC53U: one bounded LTE recovery checker per module enumeration (see /usr/sbin/ac53u-lte-recover)
+[ "$ACTION" = add ] && [ "$DEVTYPE" = usb_device ] || exit 0
+case "$PRODUCT" in 5c6/9026/*) ;; *) exit 0 ;; esac
+[ "$(uci -q get network.wwan.proto)" = qmi ] || exit 0
+setsid /usr/sbin/ac53u-lte-recover </dev/null >/dev/null 2>&1 &

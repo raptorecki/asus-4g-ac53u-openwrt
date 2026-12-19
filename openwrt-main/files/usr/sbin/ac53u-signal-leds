@@ -1,0 +1,39 @@
+#!/bin/sh
+# ASUS 4G-AC53U: show LTE signal on the front signal bars.
+# Blue bars (blue:mobile-1..4) = RSRP level while wwan is up.
+# All bars red (red:mobile)    = wwan down or no signal reading.
+# Read-only: a single QMI NAS "get signal info" per interval, only while wwan is up.
+
+INTERVAL=30
+DEV=/dev/cdc-wdm0
+L=/sys/class/leds
+
+set_led() { [ "$(cat $L/$1/brightness)" = "$2" ] || echo "$2" > $L/$1/brightness; }
+
+show() {	# $1 = bars 0..4 (0 = red)
+	local i
+	for i in 1 2 3 4; do
+		[ "$1" -ge "$i" ] && set_led blue:mobile-$i 1 || set_led blue:mobile-$i 0
+	done
+	[ "$1" -eq 0 ] && set_led red:mobile 1 || set_led red:mobile 0
+}
+
+bars() {
+	local up rsrp
+	up=$(ubus call network.interface.wwan status 2>/dev/null | jsonfilter -e @.up)
+	[ "$up" = "true" ] && [ -c "$DEV" ] || { echo 0; return; }
+	rsrp=$(uqmi -s -d "$DEV" -t 3000 --get-signal-info 2>/dev/null | jsonfilter -e @.rsrp 2>/dev/null)
+	case "$rsrp" in -[0-9]*) ;; *) echo 0; return;; esac
+	if   [ "$rsrp" -ge -90 ];  then echo 4
+	elif [ "$rsrp" -ge -100 ]; then echo 3
+	elif [ "$rsrp" -ge -110 ]; then echo 2
+	else echo 1
+	fi
+}
+
+for i in 1 2 3 4; do echo none > $L/blue:mobile-$i/trigger; done
+echo none > $L/red:mobile/trigger
+while :; do
+	show "$(bars)"
+	sleep $INTERVAL
+done
