@@ -1,0 +1,78 @@
+#!/bin/sh
+# ASUS 4G-AC53U: drive the two chained 74HC595 (16 outputs) by bit-banging the tlmm GPIOs.
+#   sck = gpio58, mosi = gpio2, latch(cs) = gpio4 (rising edge latches). Shift Q15 first ... Q0 last.
+# The mainline gpio-74x164 driver writes 0x0000 at probe (cuts LTE power), so the 595 is NOT in the DT.
+#
+# Output map (stock DT + nvram):  Q0 pwr LED white (low=on)  Q1 pwr LED red (low=on)
+#   Q2,Q3,Q5 modem-side lines (keep high)   Q4 LTE module power (1=on)   Q6,Q7 unknown (keep high)
+#   Q8 2G  Q9 5G  Q10 LAN  Q11 USB  Q12..Q15 LTE signal 1..4   (all LEDs active-low)
+# Stock running word: 0xFCFE.  Stock early-boot word (modem off): 0xFCEE.
+#
+# usage: ac53u-595 boot            0xFCE2 (module fully off) 10 s, 0xFCEE 1 s, 0xFCFE (stock rc: 0xFCEE then 0xFCFE)
+#        ac53u-595 cycle [SECONDS]  module power cycle like boot, off time SECONDS (default 10)
+#        ac53u-595 set WORD        write a 16-bit word (Q2..Q5 must equal the current/stock value unless --force)
+#        ac53u-595 led N on|off    LED outputs only (Q0,Q1,Q8..Q15)
+#        ac53u-595 get             print the last written word
+STATE=/var/run/ac53u-595.word
+SAFE_MASK=$((0x003C))          # Q2..Q5
+SAFE_VAL=$((0x002C))           # Q2=1 Q3=1 Q4=0 Q5=1  (Q4 may be 0 or 1, checked separately)
+
+base() {
+	for c in /sys/class/gpio/gpiochip*; do
+		[ "$(cat $c/label)" = "1000000.pinctrl" ] && { cat $c/base; return; }
+	done
+	echo "ac53u-595: tlmm gpiochip not found" >&2; exit 1
+}
+
+gpio_out() {   # $1 = line, $2 = initial level (high|low)
+	g=$((B + $1)); d=/sys/class/gpio/gpio$g
+	[ -d $d ] || echo $g > /sys/class/gpio/export
+	echo $2 > $d/direction
+}
+
+write_word() {
+	w=$(($1 & 0xFFFF))
+	B=$(base)
+	gpio_out 4 high; gpio_out 2 low; gpio_out 58 low
+	G=/sys/class/gpio; L=$G/gpio$((B + 4))/value; D=$G/gpio$((B + 2))/value; C=$G/gpio$((B + 58))/value
+	echo 0 > $L
+	i=15
+	while [ $i -ge 0 ]; do
+		echo $(( (w >> i) & 1 )) > $D
+		echo 1 > $C; echo 0 > $C
+		i=$((i - 1))
+	done
+	echo 1 > $L
+	printf '0x%04X\n' $w > $STATE
+	logger -t ac53u-595 "$(printf 'wrote 0x%04X' $w)"
+}
+
+check_safe() {
+	w=$(($1 & 0xFFFF))
+	if [ $(( w & 0x002C )) -ne $((0x002C)) ]; then
+		echo "ac53u-595: refusing 0x$(printf %04X $w): Q2/Q3/Q5 must stay high (use --force)" >&2; exit 2
+	fi
+}
+
+case "$1" in
+	boot)
+		# Module fully off first: Q2/Q3 low as well as Q4, otherwise Q2/Q3 (high) may back-power the module
+		# (in testing, power cycles from 0xFCE2 came back 5/5, from 0xFCEE 4/7). Then the stock sequence.
+		write_word 0xFCE2; sleep 10; write_word 0xFCEE; sleep 1; write_word 0xFCFE ;;
+	cycle)
+		t=${2:-10}; case "$t" in *[!0-9]*|'') echo "usage: $0 cycle [SECONDS]" >&2; exit 1 ;; esac
+		write_word 0xFCE2; sleep $t; write_word 0xFCEE; sleep 1; write_word 0xFCFE ;;
+	set)
+		[ -n "$2" ] || { echo "usage: $0 set WORD [--force]"; exit 1; }
+		[ "$3" = "--force" ] || check_safe $(($2))
+		write_word $(($2)) ;;
+	led)
+		case "$2" in 0|1|8|9|10|11|12|13|14|15) ;; *) echo "LED outputs: 0 1 8-15" >&2; exit 1 ;; esac
+		cur=$(($(cat $STATE 2>/dev/null || echo 0xFCFE)))
+		if [ "$3" = on ]; then cur=$(( cur & ~(1 << $2) )); else cur=$(( cur | (1 << $2) )); fi
+		check_safe $cur; write_word $cur ;;
+	get)
+		cat $STATE 2>/dev/null || echo unknown ;;
+	*)
+		sed -n '2,15p' "$0"; exit 1 ;;
+esac

@@ -1,0 +1,29 @@
+#!/bin/sh /etc/rc.common
+# Power the LTE module and set the board LEDs through the 74HC595 chain (see /usr/sbin/ac53u-595).
+START=11
+
+boot() {
+	# The LTE module is the only device on usb1. New interfaces start unauthorized, and
+	# /etc/hotplug.d/usb/20-ac53u-modem authorizes only ACM + QMI (never DIAG/ADB).
+	[ -w /sys/bus/usb/devices/usb1/interface_authorized_default ] &&
+		echo 0 > /sys/bus/usb/devices/usb1/interface_authorized_default
+	/usr/sbin/ac53u-595 boot
+
+	# Workaround for the first flash DTB (2026-12-16): it put the "lte-off" LED on tlmm GPIO 50, but on this board
+	# the LED is GPIO 3 and stock leaves GPIO 50 an input. Only that DTB has a node named leds/lte-off, so this
+	# does nothing once a corrected DTB is installed.
+	if [ -d /proc/device-tree/leds/lte-off ] && [ -e /sys/bus/platform/drivers/leds-gpio/leds ]; then
+		echo leds > /sys/bus/platform/drivers/leds-gpio/unbind
+		local base=$(cat /sys/bus/platform/devices/1000000.pinctrl/gpio/gpiochip*/base 2>/dev/null)
+		[ -n "$base" ] && {
+			echo $((base + 50)) > /sys/class/gpio/export
+			echo in > /sys/class/gpio/gpio$((base + 50))/direction
+			echo $((base + 50)) > /sys/class/gpio/unexport
+		}
+		logger -t ac53u-595 "GPIO 50 released to input (old DTB LED workaround)"
+	fi
+}
+
+start() {
+	return 0
+}

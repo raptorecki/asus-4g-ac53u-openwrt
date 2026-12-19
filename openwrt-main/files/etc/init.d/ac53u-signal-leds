@@ -1,0 +1,18 @@
+#!/bin/sh /etc/rc.common
+# Signal bar LEDs for the ASUS 4G-AC53U (see /usr/sbin/ac53u-signal-leds)
+
+START=99
+USE_PROCD=1
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /usr/sbin/ac53u-signal-leds
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}
+
+stop_service() {
+	local i
+	for i in 1 2 3 4; do echo 0 > /sys/class/leds/blue:mobile-$i/brightness; done
+	echo 0 > /sys/class/leds/red:mobile/brightness
+}

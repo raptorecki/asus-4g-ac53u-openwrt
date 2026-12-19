@@ -1,0 +1,192 @@
+From 6684e00fc010a4ac99d7372e9f60e714fc668a56 Mon Sep 17 00:00:00 2001
+From: Marek Figielski <marek@vanilla.pl>
+Date: Fri, 18 Dec 2026 19:25:24 +0100
+Subject: [PATCH 1/3] generic: 6.18: backport 74x164 lines-initial-states
+
+Backport the two upstream commits that add the optional
+lines-initial-states property to the 74x164/74HC595 binding and driver
+(first released in v7.3):
+
+d6e1a94888f5 dt-bindings: gpio: fairchild,74hc595: add lines-initial-states property
+cb77f8933467 gpio: 74x164: support lines-initial-states for boot-time output state
+
+Without it the driver writes all zeroes to the chain at probe. On the
+ASUS 4G-AC53U the chain also drives the power and control lines of the
+internal LTE module, so the initial state must be set from DT.
+
+Refresh the layerscape 74lv164 patch, which applies on top.
+
+Signed-off-by: Marek Figielski <marek@vanilla.pl>
+---
+ ...ild-74hc595-add-lines-initial-states.patch | 65 +++++++++++++++++++
+ ...t-lines-initial-states-for-boot-time.patch | 63 ++++++++++++++++++
+ ...o-74x164-add-support-for-nxp-74lv164.patch |  4 +-
+ 3 files changed, 130 insertions(+), 2 deletions(-)
+ create mode 100644 target/linux/generic/backport-6.18/827-01-v7.3-dt-bindings-gpio-fairchild-74hc595-add-lines-initial-states.patch
+ create mode 100644 target/linux/generic/backport-6.18/827-02-v7.3-gpio-74x164-support-lines-initial-states-for-boot-time.patch
+
+diff --git a/target/linux/generic/backport-6.18/827-01-v7.3-dt-bindings-gpio-fairchild-74hc595-add-lines-initial-states.patch b/target/linux/generic/backport-6.18/827-01-v7.3-dt-bindings-gpio-fairchild-74hc595-add-lines-initial-states.patch
+new file mode 100644
+index 00000000..00f90b4d
+--- /dev/null
++++ b/target/linux/generic/backport-6.18/827-01-v7.3-dt-bindings-gpio-fairchild-74hc595-add-lines-initial-states.patch
+@@ -0,0 +1,65 @@
++From d6e1a94888f5a4306c9998944a0f29f7bcd49411 Mon Sep 17 00:00:00 2001
++From: Chanhong Jung <happycpu@gmail.com>
++Date: Wed, 29 Apr 2026 12:51:33 +0900
++Subject: [PATCH] dt-bindings: gpio: fairchild,74hc595: add
++ lines-initial-states property
++
++The 74HC595 and 74LVC594 shift registers latch their outputs until the
++first serial write, so boards that depend on a specific power-on pattern
++(for example active-low indicators, reset lines, or other signals that
++must come up non-zero) have no way to express that today: the Linux
++driver always writes zeros from its zero-initialised buffer during
++probe.
++
++Document support for the existing lines-initial-states bitmask, already
++defined for nxp,pcf8575, so the same convention covers this output-only
++device. Bit N corresponds to GPIO line N. Because the 74HC595/74LVC594
++family is push-pull output only (no input mode, no high-impedance state
++under software control), bit=0 drives the line low and bit=1 drives it
++high; this differs from nxp,pcf8575, where the 0/1 polarity reflects the
++quasi-bidirectional nature of that part.
++
++The bitmask covers up to 32 lines, which fits the typical 1-4 chip
++cascades that appear in tree. Should longer chains require seeding in
++the future, the property can be extended to a uint32-array without
++breaking the bit-N-equals-line-N convention.
++
++Suggested-by: Linus Walleij <linus.walleij@linaro.org>
++Signed-off-by: Chanhong Jung <happycpu@gmail.com>
++Reviewed-by: Rob Herring (Arm) <robh@kernel.org>
++Reviewed-by: Linus Walleij <linusw@kernel.org>
++Link: https://patch.msgid.link/20260429035134.1023330-2-happycpu@gmail.com
++Signed-off-by: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
++---
++ .../devicetree/bindings/gpio/fairchild,74hc595.yaml | 13 +++++++++++++
++ 1 file changed, 13 insertions(+)
++
++--- a/Documentation/devicetree/bindings/gpio/fairchild,74hc595.yaml
+++++ b/Documentation/devicetree/bindings/gpio/fairchild,74hc595.yaml
++@@ -46,6 +46,18 @@ properties:
++     $ref: /schemas/types.yaml#/definitions/uint32
++     description: Number of daisy-chained shift registers
++ 
+++  lines-initial-states:
+++    $ref: /schemas/types.yaml#/definitions/uint32
+++    description:
+++      Bitmask that specifies the initial state of each output line, written
+++      by the driver before the gpiochip is registered. Bit N corresponds to
+++      GPIO line N, following the convention already documented for
+++      nxp,pcf8575. Because the 74HC595/74LVC594 family is push-pull output
+++      only, a bit set to zero drives the line low and a bit set to one
+++      drives it high. The bitmask covers up to 32 lines (four cascaded
+++      registers); outputs beyond that come up zeroed. When the property is
+++      absent all outputs come up low, preserving the previous behaviour.
+++
++   enable-gpios:
++     description: GPIO connected to the OE (Output Enable) pin.
++     maxItems: 1
++@@ -80,6 +92,7 @@ examples:
++             gpio-controller;
++             #gpio-cells = <2>;
++             registers-number = <4>;
+++            lines-initial-states = <0xffff0000>;
++             spi-max-frequency = <100000>;
++         };
++     };
+diff --git a/target/linux/generic/backport-6.18/827-02-v7.3-gpio-74x164-support-lines-initial-states-for-boot-time.patch b/target/linux/generic/backport-6.18/827-02-v7.3-gpio-74x164-support-lines-initial-states-for-boot-time.patch
+new file mode 100644
+index 00000000..ca3f55b4
+--- /dev/null
++++ b/target/linux/generic/backport-6.18/827-02-v7.3-gpio-74x164-support-lines-initial-states-for-boot-time.patch
+@@ -0,0 +1,63 @@
++From cb77f8933467d08c8896674cd39ca98550a70fd6 Mon Sep 17 00:00:00 2001
++From: Chanhong Jung <happycpu@gmail.com>
++Date: Wed, 29 Apr 2026 12:51:34 +0900
++Subject: [PATCH] gpio: 74x164: support lines-initial-states for boot-time
++ output state
++
++74HC595 and 74LVC594 chains retain their output state from the first
++serial write onwards. Today the driver always kicks that first write
++from a zero-initialised buffer, so every output comes up low until user
++space issues a write. Boards that rely on the chain to drive signals
++whose power-on state matters (active-low indicators, reset lines, etc.)
++have no way to express the desired initial pattern via DT.
++
++Read the optional lines-initial-states bitmask, recently documented for
++this binding, into chip->buffer before the first
++__gen_74x164_write_config() so the chain comes up in a known state on
++the very first SPI transaction. Bit N maps to GPIO line N (matching the
++nxp,pcf8575 convention); on this output-only device, bit=0 drives the
++line low and bit=1 drives it high. Property absence keeps the existing
++zeroing behaviour intact.
++
++Suggested-by: Linus Walleij <linus.walleij@linaro.org>
++Signed-off-by: Chanhong Jung <happycpu@gmail.com>
++Reviewed-by: Linus Walleij <linusw@kernel.org>
++Link: https://patch.msgid.link/20260429035134.1023330-3-happycpu@gmail.com
++Signed-off-by: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
++---
++ drivers/gpio/gpio-74x164.c | 17 ++++++++++++++++-
++ 1 file changed, 16 insertions(+), 1 deletion(-)
++
++--- a/drivers/gpio/gpio-74x164.c
+++++ b/drivers/gpio/gpio-74x164.c
++@@ -112,7 +112,7 @@ static int gen_74x164_probe(struct spi_d
++ {
++ 	struct device *dev = &spi->dev;
++ 	struct gen_74x164_chip *chip;
++-	u32 nregs;
+++	u32 nregs, init_state;
++ 	int ret;
++ 
++ 	/*
++@@ -134,6 +134,21 @@ static int gen_74x164_probe(struct spi_d
++ 
++ 	chip->registers = nregs;
++ 
+++	/*
+++	 * Optionally seed the chain with a board-specified pattern so the
+++	 * outputs come up in a known state on the first SPI write. The
+++	 * property follows the nxp,pcf8575 convention where bit N maps to
+++	 * GPIO line N. On this output-only device, bit=0 drives the line
+++	 * low and bit=1 drives it high. The bitmask covers up to 32 lines;
+++	 * any further outputs come up zeroed by devm_kzalloc().
+++	 */
+++	if (!device_property_read_u32(dev, "lines-initial-states", &init_state)) {
+++		unsigned int i;
+++
+++		for (i = 0; i < min(nregs, 4U); i++)
+++			chip->buffer[nregs - 1 - i] = (init_state >> (i * 8)) & 0xff;
+++	}
+++
++ 	chip->gpiod_oe = devm_gpiod_get_optional(dev, "enable", GPIOD_OUT_LOW);
++ 	if (IS_ERR(chip->gpiod_oe))
++ 		return PTR_ERR(chip->gpiod_oe);
+diff --git a/target/linux/layerscape/patches-6.18/306-gpio-74x164-add-support-for-nxp-74lv164.patch b/target/linux/layerscape/patches-6.18/306-gpio-74x164-add-support-for-nxp-74lv164.patch
+index 4988784a..7c2e54f8 100644
+--- a/target/linux/layerscape/patches-6.18/306-gpio-74x164-add-support-for-nxp-74lv164.patch
++++ b/target/linux/layerscape/patches-6.18/306-gpio-74x164-add-support-for-nxp-74lv164.patch
+@@ -22,7 +22,7 @@ Signed-off-by: Sascha Plumhoff <sapl@plumhoff.net>
+    reg:
+ --- a/drivers/gpio/gpio-74x164.c
+ +++ b/drivers/gpio/gpio-74x164.c
+-@@ -166,6 +166,7 @@ static int gen_74x164_probe(struct spi_d
++@@ -181,6 +181,7 @@ static int gen_74x164_probe(struct spi_d
+  
+  static const struct spi_device_id gen_74x164_spi_ids[] = {
+  	{ .name = "74hc595" },
+@@ -30,7 +30,7 @@ Signed-off-by: Sascha Plumhoff <sapl@plumhoff.net>
+  	{ .name = "74lvc594" },
+  	{},
+  };
+-@@ -173,6 +174,7 @@ MODULE_DEVICE_TABLE(spi, gen_74x164_spi_
++@@ -188,6 +189,7 @@ MODULE_DEVICE_TABLE(spi, gen_74x164_spi_
+  
+  static const struct of_device_id gen_74x164_dt_ids[] = {
+  	{ .compatible = "fairchild,74hc595" },
+-- 
+2.53.0
+

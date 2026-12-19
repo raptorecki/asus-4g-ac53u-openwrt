@@ -1,0 +1,16 @@
+# ASUS 4G-AC53U: DSA ports. Without this the generic fallback bridges the DSA conduit eth0 into br-lan,
+# which swallows all frames (seen in the RAM test). Runs before 99-default_network.
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+case "$(board_name)" in
+asus,4g-ac53u)
+	# Only switch ports 3 and 4 are wired to the two RJ45 jacks (found 2026-12-16). No Ethernet WAN; LTE (QMI) will be the WAN.
+	ucidef_set_interface_lan "lan3 lan4"
+	;;
+esac
+
+board_config_flush
+
+exit 0

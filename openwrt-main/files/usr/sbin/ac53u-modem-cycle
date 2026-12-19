@@ -1,0 +1,14 @@
+#!/bin/sh
+# ASUS 4G-AC53U: power-cycle the LTE module through the DT-exported 74HC595 lines.
+# All three low first: with only modem_power low the module stays back-powered through
+# modem_ctl2/modem_ctl3 and often comes back broken.
+G=/sys/class/gpio
+t=${1:-10}
+echo 0 > $G/modem_power/value
+echo 0 > $G/modem_ctl2/value
+echo 0 > $G/modem_ctl3/value
+sleep "$t"
+echo 1 > $G/modem_ctl2/value
+echo 1 > $G/modem_ctl3/value
+sleep 1
+echo 1 > $G/modem_power/value

@@ -1,0 +1,41 @@
+#!/bin/sh
+# ASUS 4G-AC53U: bounded LTE recovery, started detached by hotplug.d/usb/20-ac53u-lte-recover when the module appears.
+# Intermittent module fault: the data call is "connected", but the module's 802.3 data path never
+# answers (no DHCP, no ARP). A sequenced module power cycle (ac53u-modem-cycle: Q2-Q4 off) fixes it (9/9). At most 2 power cycles per boot (/tmp counter).
+CNT=/tmp/ac53u-recover
+log() { logger -t ac53u-lte-recover "$*"; }
+
+DEV=/sys/bus/usb/devices/1-1
+gen=$(cat $DEV/devnum 2>/dev/null) || exit 0  # this bind's USB device number
+
+sleep 120                                   # netifd starts wwan by itself within seconds; DHCP normally done in < 30 s
+# a newer bind (module re-enumerated) has its own checker
+[ "$(cat $DEV/devnum 2>/dev/null)" = "$gen" ] || exit 0
+ifstatus wwan_4 2>/dev/null | grep -q '"up": true' && exit 0
+exec 9>/tmp/ac53u-recover.lock
+flock -n 9 || exit 0
+[ "$(uci -q get network.wwan.proto)" = qmi ] || exit 0
+
+n=$(cat $CNT 2>/dev/null || echo 0)
+while [ "$n" -lt 2 ]; do
+	n=$((n + 1)); echo $n > $CNT
+	log "no LTE lease: module power cycle $n/2"
+	ifdown wwan
+	/usr/sbin/ac53u-modem-cycle 10
+	# the module normally enumerates ~6-30 s after power-on; hotplug then binds it and starts another check
+	i=0
+	while [ $i -lt 90 ]; do
+		if [ -e /sys/bus/usb/devices/1-1/idProduct ]; then
+			log "module back on USB after ${i} s"
+			# undo our ifdown once the QMI port is there (netifd does not restart a downed interface)
+			j=0
+			while [ $j -lt 30 ] && [ ! -e /dev/cdc-wdm0 ]; do sleep 1; j=$((j + 1)); done
+			sleep 5
+			ifup wwan
+			exit 0
+		fi
+		sleep 3; i=$((i + 3))
+	done
+	log "module did not re-enumerate within 90 s"
+done
+log "recovery limit reached"

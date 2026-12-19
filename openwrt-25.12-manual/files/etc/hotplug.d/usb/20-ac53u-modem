@@ -1,0 +1,58 @@
+# ASUS 4G-AC53U internal LTE module (USB 05c6:9026, ASKEY WWHC050, MDM9635).
+# /etc/init.d/ac53u-595 makes every new interface on usb1 unauthorized before the module is powered.
+# Here only the two CDC-ACM ports (if2+3, if4+5) and QMI (if6) are authorized, each bound explicitly to its own
+# driver. DIAG (if0) and ADB (if1) stay unauthorized: no host driver ever binds to or talks to them.
+# (qmi_wwan has a built-in QMI_FIXED_INTF(0x05c6, 0x9026, 3) for another composition of this PID. Its probe rejects
+# non-vendor-class interfaces, so it cannot take our ACM data if3, but explicit binds keep the setup predictable.)
+[ "$ACTION" = add ] || exit 0
+[ "$DEVTYPE" = usb_interface ] || exit 0
+case "$PRODUCT" in 5c6/9026/*) ;; *) exit 0 ;; esac
+
+d="/sys$DEVPATH"
+[ -f "$d/bInterfaceNumber" ] || exit 0
+dev="${DEVPATH##*/}"            # e.g. 1-1:1.3
+base="${dev%.*}"                # e.g. 1-1:1
+n="$(cat "$d/bInterfaceNumber")"
+log() { logger -t ac53u-modem "$*"; }
+cls() { local i="/sys/bus/usb/devices/$1"; echo "$(cat $i/bInterfaceClass)/$(cat $i/bInterfaceSubClass)/$(cat $i/bInterfaceProtocol)"; }
+drv() { basename "$(readlink "/sys/bus/usb/devices/$1/driver")" 2>/dev/null; }
+
+case "$n:$(cls "$dev")" in
+	02:02/02/01|04:02/02/01)
+		# ACM control interface: authorize only; it is bound when its data interface arrives.
+		echo 1 > "$d/authorized"
+		;;
+	03:0a/00/00|05:0a/00/00)
+		ctl="$base.$((n - 1))"
+		[ "$(cls "$ctl")" = 02/02/01 ] || { log "$ctl unexpected class, ACM pair left unbound"; exit 0; }
+		echo 1 > "/sys/bus/usb/devices/$ctl/authorized"
+		echo 1 > "$d/authorized"
+		[ -n "$(drv "$ctl")" ] || echo "$ctl" > /sys/bus/usb/drivers/cdc_acm/bind 2>/dev/null
+		log "ACM $ctl+$dev: $(drv "$ctl")/$(drv "$dev")"
+		;;
+	06:ff/ff/ff)
+		[ -d /sys/bus/usb/drivers/qmi_wwan ] || { log "qmi_wwan not loaded, $dev left unbound"; exit 0; }
+		# Dynamic id limited to class ff; if0/if1 are unauthorized, so the probe this triggers cannot bind them.
+		# "05c6 9025" is a reference entry: it copies that entry's driver_info, i.e. QMI_QUIRK_SET_DTR.
+		# Without DTR the module's QMI control and DHCP work, but no user traffic flows (tested 2026-12-17).
+		grep -q "^05c6 9026" /sys/bus/usb/drivers/qmi_wwan/new_id 2>/dev/null ||
+			echo "05c6 9026 ff 05c6 9025" > /sys/bus/usb/drivers/qmi_wwan/new_id 2>/dev/null
+		echo 1 > "$d/authorized"
+		[ -n "$(drv "$dev")" ] || echo "$dev" > /sys/bus/usb/drivers/qmi_wwan/bind 2>/dev/null
+		log "QMI $dev: $(drv "$dev")"
+		# netifd tries a qmi interface at boot, before the module is powered and enumerated (~40 s), and does
+		# not retry. Bring it up now, but never restart one that is already up.
+		if [ -n "$(drv "$dev")" ] && [ "$(uci -q get network.wwan.proto)" = qmi ] &&
+		   ! ifstatus wwan 2>/dev/null | grep -q '"up": true'; then
+			log "QMI ready, ifup wwan"
+			( sleep 5; ifup wwan ) &
+		fi
+		# bounded recovery of the intermittent dead data path (one checker per bind)
+		[ -n "$(drv "$dev")" ] && [ "$(uci -q get network.wwan.proto)" = qmi ] &&
+			setsid /usr/sbin/ac53u-lte-recover </dev/null >/dev/null 2>&1 &
+		;;
+	*)
+		log "$dev ($(cls "$dev")) left unauthorized"
+		;;
+esac
+exit 0
